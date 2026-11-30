@@ -228,6 +228,8 @@ textarea { min-height: 76px; resize: vertical; }
   }
   .panel.expanded { height: calc(100% - 64px - env(safe-area-inset-top, 0px)); }
   .panel.collapsed { height: 132px; }
+  .panel.dragging { transition: none; }
+  .list, .detail { overscroll-behavior: contain; }
   .panel-head { padding: 6px max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px)); }
   .sheet-toggle { display: block; justify-self: center; width: 64px; height: 18px; border: 0; background: none; padding: 6px 0; }
   .sheet-toggle::before { content: ""; display: block; height: 5px; border-radius: 3px; background: var(--line); }
@@ -749,6 +751,88 @@ $('sheetToggle').addEventListener('click', () => {
 });
 $('q').addEventListener('focus', () => setSheet('expanded'));
 map.on('dragstart', () => { if ($('detail').hidden) setSheet('collapsed'); });
+
+// Swipe the panel up or down on phones. It follows the finger, then snaps to the nearest
+// height (collapsed / half / full); a flick or a longer swipe moves one step in that direction.
+// On the list and details, a swipe moves the panel only when the content can't scroll that way.
+(() => {
+  const panel = $('panel');
+  const STATES = ['collapsed', 'mid', 'expanded'];
+  const current = () => panel.classList.contains('expanded') ? 'expanded' : panel.classList.contains('collapsed') ? 'collapsed' : 'mid';
+  function measure() {
+    const cls = panel.className, out = {};
+    panel.classList.add('dragging');
+    for (const s of STATES) {
+      panel.classList.remove('expanded', 'collapsed');
+      if (s !== 'mid') panel.classList.add(s);
+      out[s] = panel.getBoundingClientRect().height;
+    }
+    panel.className = cls; panel.classList.add('dragging');
+    return out;
+  }
+  let drag = null, suppressClick = false;
+
+  panel.addEventListener('touchstart', e => {
+    if (innerWidth > 760 || e.touches.length !== 1 || e.target.closest('input, textarea, select')) { drag = null; return; }
+    const t = e.touches[0];
+    drag = { x0: t.clientX, y0: t.clientY, h0: panel.getBoundingClientRect().height,
+             scroller: e.target.closest('#list, #detail'), active: false, decided: false,
+             samples: [{ t: performance.now(), y: t.clientY }] };
+  }, { passive: true });
+
+  panel.addEventListener('touchmove', e => {
+    if (!drag) return;
+    const t = e.touches[0], dx = t.clientX - drag.x0, dy = t.clientY - drag.y0;
+    if (!drag.decided) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      drag.decided = true;
+      if (Math.abs(dx) > Math.abs(dy)) { drag = null; return; }  // sideways: photo gallery swipe
+      if (drag.scroller) {
+        const up = dy < 0, atTop = drag.scroller.scrollTop <= 0;
+        if (!(up ? current() !== 'expanded' : atTop)) { drag = null; return; }  // let the content scroll
+      }
+      drag.start = current(); drag.heights = measure(); drag.active = true;
+      drag.min = drag.heights.collapsed; drag.max = drag.heights.expanded;
+    }
+    e.preventDefault();
+    let h = drag.h0 - dy;
+    if (h > drag.max) h = drag.max + (h - drag.max) * 0.2;   // a little resistance past the ends
+    if (h < drag.min) h = drag.min - (drag.min - h) * 0.2;
+    panel.style.height = h + 'px';
+    const now = performance.now();
+    drag.samples.push({ t: now, y: t.clientY });
+    while (drag.samples.length > 2 && now - drag.samples[0].t > 120) drag.samples.shift();
+  }, { passive: false });
+
+  function end() {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (!d.active) return;
+    const h = panel.getBoundingClientRect().height;
+    const s = d.samples, v = s.length > 1 ? (s[s.length - 1].y - s[0].y) / Math.max(1, s[s.length - 1].t - s[0].t) : 0;  // px/ms, + = down
+    const order = STATES.map(n => [n, d.heights[n]]).sort((a, b) => a[1] - b[1]);
+    let target;
+    const from = d.heights[d.start], moved = h - d.h0;
+    const stepUp = () => (order.find(([, ht]) => ht > from + 4) || order[order.length - 1])[0];
+    const stepDown = () => ([...order].reverse().find(([, ht]) => ht < from - 4) || order[0])[0];
+    if (v < -0.25) target = stepUp();          // flick up: one step up
+    else if (v > 0.25) target = stepDown();    // flick down: one step down
+    else {
+      // Slow drag: settle at the nearest height, but a drag of more than ~50px always leaves where it started.
+      target = order.reduce((a, b) => Math.abs(b[1] - h) < Math.abs(a[1] - h) ? b : a)[0];
+      if (target === d.start && moved > 48) target = stepUp();
+      if (target === d.start && moved < -48) target = stepDown();
+    }
+    panel.classList.remove('dragging');
+    panel.style.height = '';
+    setSheet(target);
+    suppressClick = true; setTimeout(() => { suppressClick = false; }, 350);
+  }
+  panel.addEventListener('touchend', end);
+  panel.addEventListener('touchcancel', end);
+  // A drag that ends on a button or list item shouldn't also count as a tap on it.
+  panel.addEventListener('click', e => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+})();
 
 // ---------- My location ----------
 let meMarker;
